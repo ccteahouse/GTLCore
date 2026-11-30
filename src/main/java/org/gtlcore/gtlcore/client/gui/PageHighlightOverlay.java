@@ -42,6 +42,12 @@ public final class PageHighlightOverlay {
 
     private static void gtlcore$highlightParts(Minecraft minecraft, net.minecraft.client.multiplayer.ClientLevel level,
                                                IFancyUIProvider page) {
+        if (page instanceof IMultiPart part && part.self() != null) {
+            BlockPos pos = part.self().getPos();
+            gtlcore$sendPositionMessage(minecraft, page.getTitle(), pos);
+            gtlcore$highlight(minecraft, level, java.util.List.of(pos));
+            return;
+        }
         if (!(minecraft.screen instanceof ModularUIGuiContainer container)) {
             return;
         }
@@ -66,6 +72,7 @@ public final class PageHighlightOverlay {
                 if (seen.add(pos)) {
                     positions.add(pos);
                     gtlcore$sendPositionMessage(minecraft, name, pos);
+                    break;
                 }
             }
         }
@@ -76,43 +83,12 @@ public final class PageHighlightOverlay {
 
     private static void gtlcore$highlight(Minecraft minecraft, net.minecraft.client.multiplayer.ClientLevel level,
                                           java.util.List<BlockPos> positions) {
-        int minX = Integer.MAX_VALUE;
-        int minY = Integer.MAX_VALUE;
-        int minZ = Integer.MAX_VALUE;
-        int maxX = Integer.MIN_VALUE;
-        int maxY = Integer.MIN_VALUE;
-        int maxZ = Integer.MIN_VALUE;
-        for (BlockPos pos : positions) {
-            minX = Math.min(minX, pos.getX());
-            minY = Math.min(minY, pos.getY());
-            minZ = Math.min(minZ, pos.getZ());
-            maxX = Math.max(maxX, pos.getX());
-            maxY = Math.max(maxY, pos.getY());
-            maxZ = Math.max(maxZ, pos.getZ());
+        if (positions.isEmpty()) {
+            return;
         }
-        net.minecraft.world.phys.AABB box = new net.minecraft.world.phys.AABB(
-                minX, minY, minZ, maxX + 1.0D, maxY + 1.0D, maxZ + 1.0D);
-        gtlcore$resetGlodiumQueue();
-        org.gtlcore.gtlcore.client.renderer.BlockHighlightHandler.highlight(positions.get(0), null, level.dimension(),
-                System.currentTimeMillis() + HIGHLIGHT_DURATION_MILLIS, box);
-    }
-
-    private static void gtlcore$resetGlodiumQueue() {
-        try {
-            Class<?> handler = Class.forName("com.glodblock.github.glodium.client.render.highlight.HighlightHandler");
-            Field queueField = handler.getDeclaredField("BLOCK_QUEUE");
-            queueField.setAccessible(true);
-            Object current = queueField.get(null);
-            it.unimi.dsi.fastutil.PriorityQueue<?> fresh = (it.unimi.dsi.fastutil.PriorityQueue<?>) current
-                    .getClass().getDeclaredConstructor().newInstance();
-            queueField.set(null, fresh);
-            Field blocksField = handler.getDeclaredField("BLOCKS");
-            blocksField.setAccessible(true);
-            if (blocksField.get(null) instanceof it.unimi.dsi.fastutil.objects.ObjectSet<?> blocks) {
-                blocks.clear();
-            }
-        } catch (ReflectiveOperationException ignored) {
-            // Glodium absent or its internals changed; fall back to the existing queue.
+        long time = System.currentTimeMillis() + HIGHLIGHT_DURATION_MILLIS;
+        for (BlockPos pos : positions) {
+            org.gtlcore.gtlcore.client.renderer.BlockHighlightHandler.highlight(pos, level.dimension(), time);
         }
     }
 
