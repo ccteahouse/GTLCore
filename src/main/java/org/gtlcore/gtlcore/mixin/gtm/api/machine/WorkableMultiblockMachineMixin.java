@@ -12,7 +12,9 @@ import com.gregtechceu.gtceu.api.block.ActiveBlock;
 import com.gregtechceu.gtceu.api.capability.IDataAccessHatch;
 import com.gregtechceu.gtceu.api.capability.IParallelHatch;
 import com.gregtechceu.gtceu.api.capability.recipe.*;
+import com.gregtechceu.gtceu.api.gui.fancy.ConfiguratorPanel;
 import com.gregtechceu.gtceu.api.machine.IMachineBlockEntity;
+import com.gregtechceu.gtceu.api.machine.feature.IFancyUIMachine;
 import com.gregtechceu.gtceu.api.machine.feature.IRecipeLogicMachine;
 import com.gregtechceu.gtceu.api.machine.feature.multiblock.*;
 import com.gregtechceu.gtceu.api.machine.multiblock.MultiblockControllerMachine;
@@ -35,6 +37,8 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.Block;
 
 import com.hepdd.gtmthings.common.block.machine.multiblock.part.appeng.MEOutputPartMachine;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.objects.*;
 import lombok.Getter;
@@ -65,8 +69,38 @@ public abstract class WorkableMultiblockMachineMixin extends MultiblockControlle
         super(holder);
     }
 
-    @Inject(method = "onStructureFormed", at = @At("TAIL"), remap = false)
-    public void onStructureFormed(CallbackInfo ci) {
+    @Unique
+    @Persisted
+    private boolean gtlcore$distinctConfigurator;
+
+    @Override
+    public boolean hasDistinctConfigurator() {
+        return gtlcore$distinctConfigurator;
+    }
+
+    @Override
+    public void markDistinctConfigurator() {
+        gtlcore$distinctConfigurator = true;
+    }
+
+    @Unique
+    private boolean gtlcore$forming;
+
+    @WrapMethod(method = "onStructureFormed", remap = false)
+    private void gtlcore$finishFormation(Operation<Void> original) {
+        boolean nested = gtlcore$forming;
+        gtlcore$forming = true;
+        try {
+            original.call();
+        } finally {
+            gtlcore$forming = nested;
+        }
+        if (nested) return;
+        // 预热一次配置器挂载：Jade 靠 attachConfigurators 里打上的标记判断机器有没有隔离/锁定按钮，
+        // 不预热的话覆写了 attachConfigurators 的机器要等玩家开过一次 GUI 才认得出
+        if (this instanceof IFancyUIMachine fancy) {
+            fancy.attachConfigurators(new ConfiguratorPanel(0, 0));
+        }
         if (this.getLevel() instanceof ServerLevel sl) {
             // Invalidating the structure resets SUSPEND to IDLE. Reapply every control
             // cover synchronously, without waiting for another redstone neighbor update.
@@ -325,7 +359,10 @@ public abstract class WorkableMultiblockMachineMixin extends MultiblockControlle
 
     @Override
     public void upDate() {
-        if (!this.isFormed) return;
+        // A pattern buffer proxy can bind from self() while GT is still streaming the
+        // new parts into partPositions. getParts() would clear that same list using the
+        // previous positions. The refresh after successful formation includes this bind.
+        if (!this.isFormed || gtlcore$forming) return;
         rebuildRecipeHandleParts(traitSubscriptions, getParts(), recipeLogic, isDistinct);
     }
 

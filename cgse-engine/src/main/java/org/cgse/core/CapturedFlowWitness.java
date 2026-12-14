@@ -17,6 +17,7 @@ final class CapturedFlowWitness<K> implements AutoCloseable {
     private final Map<K, Long> stock, seeds;
     private final Set<K> external;
     private final boolean preserve, force;
+    private final GraphMode mode;
     private final PlanningBudget budget;
     private final Map<String, GraphRecipe<K>> recipes = new LinkedHashMap<>();
     private final long searchStarted, allowance;
@@ -36,6 +37,13 @@ final class CapturedFlowWitness<K> implements AutoCloseable {
     CapturedFlowWitness(List<GraphRecipe<K>> recipes, Map<String, BigInteger> counts, K target, long amount,
                         Map<K, Long> stock, Set<K> external, Map<K, Long> seeds, boolean preserve, boolean force,
                         PlanningBudget budget) {
+        this(recipes, counts, target, amount, stock, external, seeds, preserve, force, budget, GraphMode.FULL);
+    }
+
+    CapturedFlowWitness(List<GraphRecipe<K>> recipes, Map<String, BigInteger> counts, K target, long amount,
+                        Map<K, Long> stock, Set<K> external, Map<K, Long> seeds, boolean preserve, boolean force,
+                        PlanningBudget budget, GraphMode mode) {
+        this.mode = mode;
         this.target = target; this.amount = amount; this.stock = stock; this.external = external;
         this.seeds = seeds; this.preserve = preserve; this.force = force; this.budget = budget;
         searchStarted = budget.searchWork();
@@ -51,7 +59,9 @@ final class CapturedFlowWitness<K> implements AutoCloseable {
         }
         allowance = Math.min(work, budget.remainingWork() / 4);
         long bytes = 512L + 160L * (recipes.size() + seeds.size());
-        if (allowance < 1024 || !budget.tryReserve(bytes)) { done = true; return; }
+        // Even a small remaining share can schedule a concrete single binding.
+        // NEXT charges the actual schedule, with the same request-wide limits.
+        if (allowance < (budget.nextEnabled() ? 1 : 1024) || !budget.tryReserve(bytes)) { done = true; return; }
         memory = bytes;
         try (var costs = budget.trace(PlanningCostTrace.Origin.ALLOCATION, PlanningCostTrace.Stage.PREPARE)) {
             Map<K, BigInteger> goals = new LinkedHashMap<>();
@@ -59,6 +69,7 @@ final class CapturedFlowWitness<K> implements AutoCloseable {
             goals.merge(target, BigInteger.valueOf(amount), BigInteger::add);
             model = RecipeCountModel.forShell(recipes, goals, stock, external, budget);
             if (model == null) { done = true; return; }
+            model.graphMode = mode;
             BigInteger[] values = new BigInteger[recipes.size()];
             for (int i = 0; i < recipes.size(); i++) {
                 budget.compilationCheck(); var recipe = recipes.get(i);
@@ -79,7 +90,9 @@ final class CapturedFlowWitness<K> implements AutoCloseable {
     private boolean stepMeasured() {
         if (done) return true;
         budget.phase(assembly == null ? PlanningBudget.Phase.SOLVE : PlanningBudget.Phase.VERIFY);
-        if (budget.searchWork() - searchStarted >= allowance) {
+        // A scheduling slice limits discovery. Once a physical order exists,
+        // finish assembly and verification under the request's own limits.
+        if (assembly == null && budget.searchWork() - searchStarted >= allowance) {
             if (budget.nextEnabled()) budget.note("candidate_flow", "inconclusive; witness_work=" + allowance);
             finishObservation(PlanningBudget.CandidateOutcome.INCONCLUSIVE); done = true; return true;
         }
@@ -105,7 +118,7 @@ final class CapturedFlowWitness<K> implements AutoCloseable {
                 long work = budget.threadWork(), nanos = System.nanoTime();
                 try {
                     assembly = new AllocationSearch.Candidate<>(schedule.witness(), recipes, target, amount, stock,
-                            seeds, external, preserve, force, false, budget, started);
+                            seeds, external, preserve, force, false, budget, started, mode);
                 } finally { if (observation != null) observation.step(work, nanos); }
             }
         }

@@ -63,7 +63,8 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     private RefillSourceSearch<K> jointSearch;
     private boolean jointSearchDone, pairTried;
     private RefillPairCounts.Choice<K> jointChoice;
-    private RefillPairCounts<K> pair;
+    private RefillCover<K> pair;
+    private K refillInput;
     private boolean simpleSourcesOnly;
     private boolean preferredTargetPlateau, preferCompleteTarget;
     private boolean protectProductionCredit;
@@ -72,6 +73,8 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     private Map<K, String> preferredSources = Map.of();
     private Set<K> usedSourcePreferences = Set.of();
     private RefillBoundaryDiagnostics<K> diagnostics;
+    private boolean deferDiagnostics;
+    private RefillProducerOrder<K> deferredOrder;
     private RefillPlanningSearch<K> boundarySearch;
     private boolean boundarySearchDone, boundarySearchEnabled = true;
     private boolean cycleSearchEnabled, cycleSearchTried;
@@ -126,6 +129,15 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     MissingMaterialExpansion<K> refineCycles(boolean enabled) { cycleSearchEnabled = enabled; return this; }
     /** Bootstrap subrequests still owe their owner later search opportunities. */
     MissingMaterialExpansion<K> refineSources(boolean enabled) { sourceSearchEnabled = enabled; return this; }
+    MissingMaterialExpansion<K> refillInput(K key) { refillInput = key; return this; }
+    /** Leave path extraction and the alternative archive to the final selection. */
+    MissingMaterialExpansion<K> deferDiagnostics() { deferDiagnostics = true; return this; }
+    RefillBoundaryDiagnostics.Pending<K> takeDiagnostics() {
+        if (deferredOrder == null) return null;
+        var pending = new RefillBoundaryDiagnostics.Pending<>(compiler, deferredOrder, budget);
+        deferredOrder = null;
+        return pending;
+    }
     /** A replacement word owes request seeds, not the old word's optional
      * parallelism reserve. Refinements of that old word still retain its seeds. */
     MissingMaterialExpansion<K> requestedSeeds(Map<K, Long> seeds) { requestedSeeds = seeds; return this; }
@@ -565,6 +577,15 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
                                     deficit(expanding, required.getOrDefault(expanding, BigInteger.ZERO), targetDelta), budget);
                             phase = Phase.PAIR;
                         }
+                    } else if (budget.nextEnabled() && node.sources.size() > 2 && !node.cycle &&
+                            !preferredSources.containsKey(expanding)) {
+                        var gap = deficit(expanding, required.getOrDefault(expanding, BigInteger.ZERO), targetDelta);
+                        if (refillInput != null) {
+                            pair = new RefillStockCover<>(node, recipes, gap, refillInput, key ->
+                                    external.contains(key) || forceCraft && key.equals(original.target()) ? BigInteger.ZERO :
+                                            available(key).subtract(required.getOrDefault(key, BigInteger.ZERO)).max(BigInteger.ZERO), budget);
+                        } else pair = RefillBatchMixture.create(node, recipes, gap, budget);
+                        if (pair != null) phase = Phase.PAIR;
                     }
                 }
             }
@@ -574,12 +595,11 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
                 if (plateauRuns != null) {
                     BigInteger runs = plateauRuns; plateauRuns = null; beginProposal(runs);
                 } else if (allowMixed && !mixing && mayMix && (selected == null || !selected.funded) &&
-                        (selected == null || selected.pair == null || !selected.pair.exactSameInput()) && !sources.hasNext()) {
+                        (selected == null || selected.pair == null || !selected.pair.completeBatchCover()) && !sources.hasNext()) {
                     // Keep every whole-source proposal ahead of a partial one.
                     // In particular, a later fully funded source must still win.
-                    // An exact same-input cover already minimizes the entire
-                    // batch's input. Spending stock first on a more expensive
-                    // partial source cannot improve its final refill bill.
+                    // Complete covers already account for stock. Replacing a
+                    // cover with a partial source would lose its allocation.
                     mixing = true; sources = order.get(expanding).sources.iterator();
                 } else if (selected != null && selected.funded || !sources.hasNext()) {
                     if ((selected == null || !selected.funded) && !pairTried && jointChoice != null &&
@@ -647,11 +667,19 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
                     if (preferred(expanding, selected.recipe)) {
                         reserve(64); usedSourcePreferences.add(expanding);
                     }
-                    recipes.put(selected.recipe.id(), selected.recipe);
                     if (selected.pair != null) {
-                        var second = selected.pair.choice().second();
-                        recipes.put(second.id(), second); prefix.add(selected.pair.word());
-                    } else prefix.add(PlanStep.batch(selected.recipe.id(), selected.runs));
+                        var sources = selected.pair.bindings();
+                        // Preserve the two-recipe slice for wider groups.
+                        for (int i = 0; i < 2 && selected.bindingAt < sources.size(); i++) {
+                            var binding = sources.get(selected.bindingAt++);
+                            recipes.put(binding.id(), binding);
+                        }
+                        if (selected.bindingAt < sources.size()) break;
+                        prefix.add(selected.pair.word());
+                    } else {
+                        recipes.put(selected.recipe.id(), selected.recipe);
+                        prefix.add(PlanStep.batch(selected.recipe.id(), selected.runs));
+                    }
                     selected.close(); selected = null; entries = null; phase = Phase.SELECT;
                 }
             }
@@ -755,12 +783,13 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
                     .requestedSeeds(requestedSeeds);
             return false;
         }
-        if (diagnosticOrder != null) {
-            diagnostics = new RefillBoundaryDiagnostics<>(result, compiler, diagnosticOrder, budget);
-            return false;
+        if (diagnosticOrder == null) diagnosticOrder = order;
+        if (diagnosticOrder == null) { result = terminalResult(result); return true; }
+        diagnostics = new RefillBoundaryDiagnostics<>(result, compiler, diagnosticOrder, budget);
+        if (deferDiagnostics) {
+            deferredOrder = diagnosticOrder;
+            diagnostics.classifyOnly();
         }
-        if (order == null) { result = terminalResult(result); return true; }
-        diagnostics = new RefillBoundaryDiagnostics<>(result, compiler, order, budget);
         return false;
     }
     private long pruningAllowance() {
@@ -977,21 +1006,25 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     private final class Proposal implements AutoCloseable {
         final GraphRecipe<K> recipe;
         final BigInteger runs, delta;
-        final RefillPairCounts<K> pair;
+        final RefillCover<K> pair;
         final Map<K, BigInteger> needs = new LinkedHashMap<>();
         boolean funded = true, crossedCycle;
+        int bindingAt;
         BigInteger partialRuns;
         long bytes;
         Proposal(GraphRecipe<K> recipe, BigInteger runs, BigInteger delta) {
             this.recipe = recipe; this.runs = runs; this.delta = delta; pair = null;
             if (!allowMixed && mayMix && runs.compareTo(BigInteger.ONE) > 0) partialRuns = runs.subtract(BigInteger.ONE);
         }
-        Proposal(RefillPairCounts<K> pair, BigInteger delta) {
-            this.pair = pair; recipe = pair.choice().first(); runs = pair.firstCount(); this.delta = delta;
+        Proposal(RefillCover<K> pair, BigInteger delta) {
+            this.pair = pair; recipe = pair.bindings().get(0); runs = pair.firstCount(); this.delta = delta;
         }
         long ports() {
-            long size = (long) recipe.inputs().size() + recipe.outputs().size();
-            return pair == null ? size : size + pair.choice().second().inputs().size() + pair.choice().second().outputs().size();
+            if (pair == null) return (long) recipe.inputs().size() + recipe.outputs().size();
+            if (pair.completeBatchCover()) return 2L * pair.bindings().size();
+            long size = 0;
+            for (var binding : pair.bindings()) size += binding.inputs().size() + binding.outputs().size();
+            return size;
         }
         BigInteger need(K key) { return needs.getOrDefault(key, required.getOrDefault(key, BigInteger.ZERO)); }
         @Override public void close() { if (pair != null) pair.close(); budget.release(bytes); bytes = 0; }
