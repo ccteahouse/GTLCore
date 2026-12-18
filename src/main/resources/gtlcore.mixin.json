@@ -7,6 +7,7 @@
   "plugin": "org.gtlcore.gtlcore.client.bloom.BridgeMixinPlugin",
   "client": [
     "mc.client.C2FirstClickMixin",
+    "mc.client.MultiLineEditBoxAccessor",
     "mc.client.IndexCompoundTagAccessor",
     "mc.client.IndexStackTagMixin",
     "kjs.ClientPropertiesMixin",
@@ -35,6 +36,7 @@
     "ae2ct.CraftingTreeWidgetMixin",
     "gtm.client.PreviewShapesMixin",
     "gtm.client.QuantumTankRendererMixin",
+    "gtm.client.CreativeChestUIMixin",
     "ftbchunks.ChunkScreenMixin",
     "ftbquests.FtbQuestsHighlightButtonMixin",
     "ftbquests.FtbQuestsHighlightButtonRenderMixin",
@@ -192,6 +194,7 @@
     "kjs.C2OriginalRecipesMixin",
     "gtm.api.machine.MetaMachineRenderDisabledMixin",
     "ftbquests.QuestTranslationReloadMixin",
+    "ftbquests.QuestTranslationResponseMixin",
     "toolbelt.ToolBeltInventoryMixin",
     "toolbelt.ToolBeltItemMixin",
     "toolbelt.BeltContainerMixin",
