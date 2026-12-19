@@ -1,6 +1,5 @@
 package org.gtlcore.gtlcore.utils;
 
-import org.gtlcore.gtlcore.integration.ae2.storage.FastCellStore;
 import org.gtlcore.gtlcore.integration.ae2.storage.InfinityCellDataStorage;
 
 import net.minecraft.nbt.CompoundTag;
@@ -8,7 +7,6 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.saveddata.SavedData;
-import net.minecraft.world.level.storage.LevelResource;
 
 import it.unimi.dsi.fastutil.objects.Object2ObjectMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
@@ -20,7 +18,6 @@ import java.util.UUID;
 public class StorageManager extends SavedData {
 
     private final Object2ObjectMap<UUID, InfinityCellDataStorage> disks;
-    private FastCellStore fastCells;
 
     public StorageManager() {
         disks = new Object2ObjectOpenHashMap<>();
@@ -34,9 +31,6 @@ public class StorageManager extends SavedData {
 
     @Override
     public @NotNull CompoundTag save(@NotNull CompoundTag nbt) {
-        // Keep uncommitted migrations in this save. LevelEvent.Save supplies the final
-        // barrier, so the writer can run while vanilla serializes the rest of the world.
-        if (fastCells != null) fastCells.prepareSave();
         ListTag diskList = new ListTag();
         for (Map.Entry<UUID, InfinityCellDataStorage> entry : disks.entrySet()) {
             UUID uuid = entry.getKey();
@@ -92,20 +86,9 @@ public class StorageManager extends SavedData {
         updateDisk(diskID, diskToModify);
     }
 
-    public InfinityCellDataStorage fastDisk(UUID id) {
-        var disk = disks.get(id);
-        return disk != null && disk.isFastCell ? disk : null;
-    }
-
-    public FastCellStore fastCells() {
-        return fastCells;
-    }
-
     public static StorageManager getInstance(MinecraftServer server) {
         ServerLevel world = server.getLevel(ServerLevel.OVERWORLD);
-        StorageManager manager = world.getDataStorage().computeIfAbsent(StorageManager::readNbt, StorageManager::new,
+        return world.getDataStorage().computeIfAbsent(StorageManager::readNbt, StorageManager::new,
                 "disk_manager");
-        if (manager.fastCells == null) manager.fastCells = new FastCellStore(server.getWorldPath(LevelResource.ROOT), manager);
-        return manager;
     }
 }
