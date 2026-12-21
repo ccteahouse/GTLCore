@@ -18,6 +18,7 @@ public class ConfigHolder {
     public static final int DEFAULT_GTCEU_JEI_SLOW_RECIPE_TYPE_WARNING_MILLIS = 100;
     public static final int DEFAULT_SOCKET_PREVIEW_RENDER_RANGE = 24;
     public static final int MAX_SOCKET_PREVIEW_RENDER_RANGE = 64;
+    public static final int MAX_PATTERN_BUFFER_CAPACITY_MULTIPLIER = 4;
     private static final Object LOCK = new Object();
 
     public static void init() {
@@ -250,6 +251,12 @@ public class ConfigHolder {
         public int patternBoxPages = 2;
 
         @Configurable
+        @Configurable.Comment("config.gtlcore.option.patternBufferCapacityMultiplier.comment")
+        @Configurable.Range(min = 1, max = MAX_PATTERN_BUFFER_CAPACITY_MULTIPLIER)
+        @Configurable.Synchronized
+        public int patternBufferCapacityMultiplier = 1;
+
+        @Configurable
         @Configurable.Comment("config.gtlcore.option.MEPatternOutputMin.comment")
         @Configurable.Range(min = 1, max = 100)
         public int MEPatternOutputMin = 5;
@@ -445,6 +452,15 @@ public class ConfigHolder {
         @Configurable
         @Configurable.Comment("config.gtlcore.option.ae2PatternProviderAutoExpandDefault.comment")
         public boolean ae2PatternProviderAutoExpandDefault = false;
+
+        @Configurable
+        @Configurable.Comment("config.gtlcore.option.enableVirtualIngredientAutoBridge.comment")
+        public boolean enableVirtualIngredientAutoBridge = true;
+
+        @Configurable
+        @Configurable.Range(min = 5, max = 200)
+        @Configurable.Comment("config.gtlcore.option.virtualIngredientScanIntervalTicks.comment")
+        public int virtualIngredientScanIntervalTicks = 20;
     }
 
     public static class PerformanceOptions {
