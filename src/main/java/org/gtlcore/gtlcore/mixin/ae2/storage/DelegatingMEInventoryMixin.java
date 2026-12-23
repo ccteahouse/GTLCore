@@ -32,7 +32,7 @@ public abstract class DelegatingMEInventoryMixin implements ThroughputStorageVie
     private void gtlcore$invalidateThroughputTopology(MEStorage delegate, CallbackInfo ci) {
         ThroughputMonitorStorageTracker.onTopologyChanged((MEStorage) (Object) this);
         SourceRegistry.onDelegateChanged((MEStorage) (Object) this);
-        StorageGraphManager.onTopologyChanged();
+        StorageGraphManager.onTopologyChanged((MEStorage) (Object) this);
     }
 
     @WrapOperation(method = "extract",
@@ -57,6 +57,11 @@ public abstract class DelegatingMEInventoryMixin implements ThroughputStorageVie
         }
         return NetworkExtractionSimulation.mountedInsert(delegate, what, amount,
                 n -> original.call(delegate, what, n, mode, source));
+    }
+
+    @Override
+    public MEStorage gtlcore$getDelegateStorage() {
+        return getDelegate();
     }
 
     @Override

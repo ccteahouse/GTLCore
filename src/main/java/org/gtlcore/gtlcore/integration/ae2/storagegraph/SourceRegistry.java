@@ -3,6 +3,7 @@ package org.gtlcore.gtlcore.integration.ae2.storagegraph;
 import org.gtlcore.gtlcore.integration.ae2.throughput.ThroughputStorageView;
 
 import appeng.api.storage.MEStorage;
+import appeng.me.storage.DriveWatcher;
 
 import java.util.Collection;
 import java.util.HashMap;
@@ -25,6 +26,9 @@ public final class SourceRegistry {
     public static SourceId idFor(MEStorage node, long externalKey) {
         if (node == null) {
             return new SourceId(0L);
+        }
+        if (externalKey == 0L && node.getClass() == DriveWatcher.class) {
+            node = ((DriveWatcher) node).getCell();
         }
         if (externalKey != 0L) {
             synchronized (ENTRIES) {
@@ -109,6 +113,14 @@ public final class SourceRegistry {
 
     private static long delegateHash(MEStorage node) {
         if (node instanceof ThroughputStorageView view) {
+            var priorities = view.gtlcore$getPriorityStorages();
+            if (priorities != null) {
+                // NetworkStorage exposes these same lists in order. Avoid copying every mount to read the first.
+                for (var mounts : priorities.values()) {
+                    if (!mounts.isEmpty()) return ExternalIdentityKeyRegistry.internWeak(mounts.get(0));
+                }
+                return 0L;
+            }
             Collection<MEStorage> children = view.gtlcore$getChildStorages();
             if (children != null && !children.isEmpty()) {
                 return ExternalIdentityKeyRegistry.internWeak(children.iterator().next());

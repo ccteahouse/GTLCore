@@ -17,6 +17,7 @@ public final class ExternalInventoryIdentity {
     public static void put(MEStorage storage, long identity) {
         if (storage != null && identity != 0L) {
             IDENTITIES.put(storage, identity);
+            StorageGraphManager.invalidateView(storage);
         }
     }
 
@@ -24,6 +25,7 @@ public final class ExternalInventoryIdentity {
         put(storage, identity);
         if (storage != null) {
             INFINITE.put(storage, Boolean.TRUE);
+            StorageGraphManager.invalidateView(storage);
         }
     }
 
@@ -32,6 +34,11 @@ public final class ExternalInventoryIdentity {
     }
 
     public static long get(MEStorage storage) {
-        return storage == null ? 0L : IDENTITIES.getOrDefault(storage, 0L);
+        if (storage == null) {
+            return 0L;
+        }
+        // A removed or unloaded half cannot prove the old double-chest identity.
+        return VanillaChestIdentity.registered(storage) ? VanillaChestIdentity.currentIdentity(storage) :
+                IDENTITIES.getOrDefault(storage, 0L);
     }
 }

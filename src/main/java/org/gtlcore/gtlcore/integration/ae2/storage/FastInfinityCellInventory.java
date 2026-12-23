@@ -23,21 +23,18 @@ import appeng.core.AELog;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 
 import java.math.BigInteger;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Predicate;
 
-public class FastInfinityCellInventory implements StorageCell, PreciseStorageAmount {
+public class FastInfinityCellInventory implements StorageCell, PreciseStorageAmount, IndexedStorageCell {
 
     private final ISaveProvider container;
-    private double storedItemCount;
     private Object2ObjectOpenHashMap<AEKey, Int128> storedMap;
     private final ItemStack stack;
     private boolean isPersisted = true;
-    private final KeyCounter lists = new KeyCounter();
-    private final TerminalSourceIndex displayIndex = new TerminalSourceIndex();
-    private final Map<AEKey, BigInteger> displayOverflow = new HashMap<>();
+    private final InfinityCellDisplay display = new InfinityCellDisplay();
+    private boolean loaded;
 
     // Pool
     private final Int128 tempInt128 = Int128.ZERO();
@@ -46,30 +43,18 @@ public class FastInfinityCellInventory implements StorageCell, PreciseStorageAmo
     public FastInfinityCellInventory(ItemStack stack, ISaveProvider saveProvider) {
         this.stack = stack;
         this.container = saveProvider;
-        this.storedMap = null;
-        initData();
     }
 
     private InfinityCellDataStorage getDiskStorage() {
-        if (getDiskUUID() != null)
-            return getStorageInstance().getOrCreateDisk(getDiskUUID(), true);
-        else
-            return InfinityCellDataStorage.FAST_EMPTY;
-    }
-
-    private void initData() {
-        if (hasDiskUUID()) {
-            this.storedItemCount = getDiskStorage().totalAmount;
-        } else {
-            this.storedItemCount = 0;
-            getCellItems();
-        }
+        UUID id = getDiskUUID();
+        return id == null ? InfinityCellDataStorage.FAST_EMPTY : getStorageInstance().getOrCreateDisk(id, true);
     }
 
     @Override
     public CellState getStatus() {
-        if (this.storedItemCount == 0) return CellState.EMPTY;
-        return CellState.NOT_EMPTY;
+        // The double in the tooltip cannot distinguish adjacent quantities above 2^53.
+        boolean empty = storedMap == null ? getDiskStorage().amounts.isEmpty() : storedMap.isEmpty();
+        return empty ? CellState.EMPTY : CellState.NOT_EMPTY;
     }
 
     @Override
@@ -83,17 +68,6 @@ public class FastInfinityCellInventory implements StorageCell, PreciseStorageAmo
             return;
         }
 
-        if (storedItemCount == 0) {
-            if (hasDiskUUID()) {
-                getStorageInstance().removeDisk(getDiskUUID());
-                if (stack.getTag() != null) {
-                    stack.getTag().remove("diskuuid");
-                    stack.getTag().remove("count");
-                }
-                initData();
-            }
-            return;
-        }
         var keys = new ListTag();
         var amount = new ListTag();
         sumInt128.set(0, 0); // 重置为0
@@ -110,14 +84,14 @@ public class FastInfinityCellInventory implements StorageCell, PreciseStorageAmo
         }
 
         if (keys.isEmpty()) {
-            getStorageInstance().updateDisk(getDiskUUID(), new InfinityCellDataStorage(true));
+            getStorageInstance().removeDisk(getDiskUUID());
+            stack.removeTagKey("diskuuid");
+            stack.removeTagKey("count");
         } else {
-            getStorageInstance().modifyDisk(getDiskUUID(), keys, amount, sumInt128.doubleValue(), true);
+            double total = sumInt128.doubleValue();
+            getStorageInstance().modifyDisk(getDiskUUID(), keys, amount, total, true);
+            stack.getOrCreateTag().putDouble("count", total);
         }
-
-        this.storedItemCount = sumInt128.doubleValue();
-        stack.getOrCreateTag().putDouble("count", this.storedItemCount);
-
         this.isPersisted = true;
     }
 
@@ -175,17 +149,49 @@ public class FastInfinityCellInventory implements StorageCell, PreciseStorageAmo
     }
 
     protected Object2ObjectOpenHashMap<AEKey, Int128> getCellItems() {
+        display.exposeMap();
+        return loadContents();
+    }
+
+    private Object2ObjectOpenHashMap<AEKey, Int128> contents() {
+        if (getClass() == FastInfinityCellInventory.class) return loadContents();
+        display.exposeMap();
+        return getCellItems();
+    }
+
+    private Object2ObjectOpenHashMap<AEKey, Int128> loadContents() {
         if (this.storedMap == null) {
             this.storedMap = new Object2ObjectOpenHashMap<>();
             this.loadCellItems();
+            loaded = true;
         }
         return this.storedMap;
     }
 
     /** A snapshot for terminal display; never expose the mutable storage counter. */
     public Int128 getDisplayAmount(AEKey key) {
-        Int128 amount = getCellItems().get(key);
+        Int128 amount = contents().getOrDefault(key, null);
         return amount == null ? Int128.ZERO() : amount.copy();
+    }
+
+    TerminalSourceIndex sourceIndex() {
+        contents();
+        return loaded ? display.index() : null;
+    }
+
+    @Override
+    public TerminalSourceIndex gtlcore$sourceIndex() {
+        return getClass() == FastInfinityCellInventory.class ? sourceIndex() : null;
+    }
+
+    @Override
+    public long gtlcore$loadedAmountOf(AEKey key) {
+        return getClass() == FastInfinityCellInventory.class && loaded && display.index() != null ? display.index().amountOf(key) : -1L;
+    }
+
+    @Override
+    public long gtlcore$amountOf(AEKey key) {
+        return getClass() == FastInfinityCellInventory.class ? display.amountOf(contents(), key) : -1L;
     }
 
     @Override
@@ -195,20 +201,11 @@ public class FastInfinityCellInventory implements StorageCell, PreciseStorageAmo
 
     @Override
     public void getAvailableStacks(KeyCounter out) {
-        this.getCellItems();
-        if (TerminalDisplayRead.tracks(out)) TerminalDisplayRead.append(out, lists, displayOverflow, displayIndex);
-        else out.addAll(lists);
+        getAvailableStacks(out, null);
     }
 
-    private void updateDisplayAmount(AEKey key, Int128 amount) {
-        long nativeAmount = amount.longValue();
-        lists.set(key, nativeAmount);
-        if (nativeAmount == Long.MAX_VALUE || nativeAmount == Long.MIN_VALUE) {
-            BigInteger exact = amount.toBigInteger();
-            if (exact.bitLength() >= 64) displayOverflow.put(key, exact);
-            else displayOverflow.remove(key);
-        } else displayOverflow.remove(key);
-        displayIndex.set(key, nativeAmount, displayOverflow.get(key));
+    public void getAvailableStacks(KeyCounter out, Predicate<AEKey> visible) {
+        display.append(contents(), out, visible);
     }
 
     private void loadCellItems() {
@@ -218,8 +215,9 @@ public class FastInfinityCellInventory implements StorageCell, PreciseStorageAmo
             return;
         }
 
-        var amounts = getDiskStorage().amounts;
-        var stackKeys = getDiskStorage().stackKeys;
+        var disk = getDiskStorage();
+        var amounts = disk.amounts;
+        var stackKeys = disk.stackKeys;
         if (amounts.size() != stackKeys.size()) {
             AELog.warn("Loading storage cell with mismatched amounts/tags: %d != %d", amounts.size(), stackKeys.size());
         }
@@ -236,19 +234,16 @@ public class FastInfinityCellInventory implements StorageCell, PreciseStorageAmo
                     total = storedMap.get(key).copy().add(count);
                 }
                 storedMap.put(key, total);
-                updateDisplayAmount(key, total);
-                this.storedItemCount += count.doubleValue();
+                display.update(key, total);
             }
         }
 
         if (corruptedTag) {
-            this.saveChanges(0);
+            this.saveChanges();
         }
     }
 
-    protected void saveChanges(double incur) {
-        this.storedItemCount += incur;
-
+    private void saveChanges() {
         this.isPersisted = false;
         if (this.container != null) this.container.saveChanges();
         else this.persist();
@@ -271,15 +266,12 @@ public class FastInfinityCellInventory implements StorageCell, PreciseStorageAmo
             }
         }
 
-        if (!hasDiskUUID()) {
-            stack.getOrCreateTag().putUUID("diskuuid", UUID.randomUUID());
-            getStorageInstance().getOrCreateDisk(getDiskUUID(), true);
-            loadCellItems();
-        }
-
         if (mode == Actionable.MODULATE) {
+            if (!hasDiskUUID()) {
+                stack.getOrCreateTag().putUUID("diskuuid", UUID.randomUUID());
+            }
             tempInt128.set(0, amount); // 复用临时对象
-            Int128 newValue = getCellItems().compute(what, (k, v) -> {
+            Int128 newValue = contents().compute(what, (k, v) -> {
                 if (v == null) {
                     return new Int128(0, amount);
                 } else {
@@ -287,8 +279,8 @@ public class FastInfinityCellInventory implements StorageCell, PreciseStorageAmo
                 }
             });
             // 直接设置为Int128转换后的long值，而不是累加
-            updateDisplayAmount(what, newValue);
-            this.saveChanges(amount);
+            display.update(what, newValue);
+            this.saveChanges();
         }
 
         return amount;
@@ -296,7 +288,7 @@ public class FastInfinityCellInventory implements StorageCell, PreciseStorageAmo
 
     @Override
     public long extract(AEKey what, long amount, Actionable mode, IActionSource source) {
-        var currentAmount = getCellItems().get(what);
+        var currentAmount = contents().getOrDefault(what, null);
         if (currentAmount == null) {
             return 0L;
         } else if (currentAmount.isPositive()) {
@@ -304,10 +296,8 @@ public class FastInfinityCellInventory implements StorageCell, PreciseStorageAmo
             if (currentAmount.compareTo(tempInt128) <= 0) {
                 if (mode == Actionable.MODULATE) {
                     this.storedMap.remove(what);
-                    lists.remove(what);
-                    displayOverflow.remove(what);
-                    displayIndex.set(what, 0, null);
-                    this.saveChanges(-currentAmount.longValue());
+                    display.update(what, null);
+                    this.saveChanges();
                 }
                 return currentAmount.longValue();
             } else {
@@ -315,8 +305,8 @@ public class FastInfinityCellInventory implements StorageCell, PreciseStorageAmo
                     // 直接修改现有对象以减少对象创建
                     currentAmount.subtract(tempInt128);
                     // 直接设置为Int128转换后的long值
-                    updateDisplayAmount(what, currentAmount);
-                    this.saveChanges(-amount);
+                    display.update(what, currentAmount);
+                    this.saveChanges();
                 }
                 return amount;
             }
