@@ -37,21 +37,11 @@ final class PlanFlowPruning<K> {
         this.recipes = recipes;
         this.budget = budget;
         // The rewrite is synchronous, including summaries, on one count worker.
-        started = budget.threadWork();
+        started = budget.threadTicks();
         allowance = Math.min(32_768, budget.remainingWork() / 32);
     }
 
     static <K> PlanStep optimize(PlanStep original, Map<String, GraphRecipe<K>> recipes, PlanningBudget budget) {
-        return optimize(original, recipes, budget, null, 0, Map.of(), false);
-    }
-
-    static <K> PlanStep optimize(PlanStep original, Map<String, GraphRecipe<K>> recipes, PlanningBudget budget,
-                                K target, long amount, Map<K, Long> seeds, boolean preserve) {
-        return optimize(original, recipes, budget, target, amount, seeds, preserve, GraphMode.FULL);
-    }
-
-    static <K> PlanStep optimize(PlanStep original, Map<String, GraphRecipe<K>> recipes, PlanningBudget budget,
-                                K target, long amount, Map<K, Long> seeds, boolean preserve, GraphMode mode) {
         if (original instanceof PlanStep.Batch || budget.remainingWork() < 16_384) return original;
         var pruning = new PlanFlowPruning<>(recipes, budget);
         PlanStep result = original;
@@ -61,7 +51,7 @@ final class PlanFlowPruning<K> {
         finally {
             budget.release(pruning.memory);
         }
-        return mode == GraphMode.FULL ? PlanSourceCycles.optimize(result, recipes, budget, target, amount, seeds, preserve) : result;
+        return result;
     }
 
     /** Batches are immutable atoms. Only compound nodes can change or be
@@ -129,7 +119,7 @@ final class PlanFlowPruning<K> {
             memo.put(frame.step, result);
             stack.pop();
         }
-        if (pruned > 0) budget.note("plan_flow_pruning", "proven_reductions=" + pruned + "; work=" + (budget.threadWork() - started));
+        if (pruned > 0) budget.note("plan_flow_pruning", "proven_reductions=" + pruned + "; work=" + (budget.workSince(started)));
         return memo.get(original);
     }
 
@@ -227,7 +217,7 @@ final class PlanFlowPruning<K> {
     }
 
     private SequenceSummary<K> summarize(PlanStep program) {
-        try (var computation = new SummaryComputation<>(program, recipes, budget)) {
+        try (var computation = SummaryComputation.borrowed(program, recipes, budget)) {
             while (!computation.step()) charge();
             return computation.result();
         }
@@ -235,7 +225,7 @@ final class PlanFlowPruning<K> {
 
     private void charge() {
         budget.check();
-        if (budget.threadWork() - started >= allowance) throw new Stop();
+        if (budget.workSince(started) >= allowance) throw new Stop();
     }
 
     private void reserve(long bytes) {
